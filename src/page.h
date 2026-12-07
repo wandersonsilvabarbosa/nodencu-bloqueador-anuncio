@@ -64,7 +64,7 @@ blockdot.textContent=on?'🛡️':'⏸️';blockbar.style.borderColor=on?'#30363
 blockstate.textContent=on?'Bloqueio ativo':(s.resumeIn>0?'Pausado — retoma em '+s.resumeIn+'s':'Pausado');
 pausebtn.textContent=on?'Pausar':'Retomar';pausedur.style.display=on?'':'none';
 sys.innerHTML=[['Total bloqueado',fmt(s.blocked),'b'],['Total permitido',fmt(s.allowed),'a'],['Blocklist',fmt(s.domains)+' domínios',''],
-['Clientes',s.clients.length,''],['WiFi',s.rssi+' dBm',''],['Temp',s.temp+' °C',''],['RAM livre',Math.round(s.heap/1024)+' KB',''],['Uptime',s.uptime,'']]
+['Clientes',s.clients.length,''],['WiFi',s.rssi+' dBm',''],['Temp',s.temp+' °C',''],['RAM livre',Math.round(s.heap/1024)+' KB',''],['Uptime',s.uptime,''],['Cache DNS',(s.cacheLookups?Math.round(100*s.cacheHits/s.cacheLookups):0)+'% ('+fmt(s.cacheHits)+')','']]
 .map(c=>`<div class=card><div class="v ${c[2]}">${c[1]}</div><div class=l>${c[0]}</div></div>`).join('');
 ct.tBodies[0].innerHTML=s.clients.sort((a,b)=>(b.blocked+b.allowed)-(a.blocked+a.allowed)).map(c=>
 `<tr><td>${c.ip}${c.banned?' <span class=tag style=color:#f85149>BANIDO</span>':''}</td><td>${c.mac}</td>

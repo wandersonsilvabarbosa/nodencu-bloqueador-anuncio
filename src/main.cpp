@@ -321,39 +321,249 @@ static int buildBlocked(int qend, uint16_t qtype) {
   const uint8_t ans[] = {0xC0,0x0C, 0,1, 0,1, 0,0,1,0x2C, 0,4, 0,0,0,0};
   memcpy(buf + qend, ans, sizeof(ans)); return qend + sizeof(ans);
 }
-// Forward to upstream and wait for the reply that actually belongs to THIS query.
-// Issue #10: after one timeout the late reply used to sit in the socket and get relayed
-// to the next client (every answer shifted by one). Now: drain stale datagrams first,
-// send with a fresh random txid, and only accept a reply whose txid, question section,
-// and source address/port match. The client's own txid is restored on the way back.
-static int forwardUpstream(int qlen, int qend) {
-  upstreamCli.flush();                                   // release any half-read buffer
-  while (upstreamCli.parsePacket() > 0) upstreamCli.flush();   // drop stale late replies
-  const uint8_t cid0 = buf[0], cid1 = buf[1];
-#if defined(ESP8266)
-  const uint16_t wid = (uint16_t)ESP.random();   // the ESP8266 core's EspClass has random()
-#else
-  const uint16_t wid = (uint16_t)esp_random();    // ESP32's EspClass has no random()
+// ---------- DNS cache + non-blocking forwarding ----------
+// The ESP8266 core's receive chain holds only 5 datagrams at a time (each one takes two
+// lwIP pbufs out of a pool of ten), and the old code resolved one query at a time while
+// blocking up to 1 s. A page that needs 16 names answered 5 of them and stalled the rest.
+// Two changes fix what the firmware can fix:
+//   * a small TTL cache, so repeated names never leave the device;
+//   * non-blocking forwarding, so the chain drains at once and a burst costs one upstream
+//     round trip instead of five.
+// The chain depth itself lives in the core's pbuf pool and cannot be raised here.
+// Replies are matched by txid and question hash (issue #10: a late answer must never be
+// relayed to the next client), and the client's own txid is restored on the way back.
+#ifndef DNS_CACHE_SLOTS
+#define DNS_CACHE_SLOTS 32
 #endif
-  uint8_t q[260]; int ql = qend - 12;
-  const bool haveQ = ql > 0 && ql <= (int)sizeof(q) && qend <= qlen;
-  if (haveQ) memcpy(q, buf + 12, ql);
-  buf[0] = wid >> 8; buf[1] = wid & 0xFF;
-  upstreamCli.beginPacket(upstreamDns, UPSTREAM_PORT); upstreamCli.write(buf, qlen); upstreamCli.endPacket();
-  const uint32_t t0 = millis();
-  while (millis() - t0 < 1000) {                         // deadline, not a retry count
-    int sz = upstreamCli.parsePacket();
-    if (sz <= 0) { delay(1); continue; }
-    const bool fromUp = upstreamCli.remoteIP() == upstreamDns && upstreamCli.remotePort() == UPSTREAM_PORT;
-    int n = upstreamCli.read(buf, sizeof(buf));
-    upstreamCli.flush();                                 // oversized datagram can't strand rx_buffer
-    if (!fromUp || n < 12 || sz > (int)sizeof(buf)) continue;
-    if (buf[0] != (wid >> 8) || buf[1] != (wid & 0xFF)) continue;
-    if (haveQ && (n < 12 + ql || memcmp(buf + 12, q, ql) != 0)) continue;
-    buf[0] = cid0; buf[1] = cid1;
-    return n;
+#ifndef DNS_CACHE_TAIL
+#define DNS_CACHE_TAIL 128        // answer + authority + additional bytes kept per entry
+#endif
+#ifndef DNS_INFLIGHT
+#define DNS_INFLIGHT 24
+#endif
+static const uint32_t CACHE_TTL_MIN = 5;        // seconds
+static const uint32_t CACHE_TTL_MAX = 3600;
+static const uint32_t INFLIGHT_TIMEOUT_MS = 2500;
+
+struct CacheEntry {
+  uint64_t key;                   // FNV-1a 64 of the question section (case-sensitive)
+  uint32_t stored;                // millis() when stored
+  uint32_t ttlMs;
+  uint16_t ancount, nscount, arcount;
+  uint8_t  flags1, flags2;        // response bytes 2 and 3
+  uint8_t  len;                   // used bytes in tail
+  bool     used;
+  uint8_t  tail[DNS_CACHE_TAIL];
+};
+static CacheEntry cache[DNS_CACHE_SLOTS];
+static uint32_t cacheHits = 0, cacheLookups = 0;
+
+struct Pending {
+  uint16_t txid;                  // id sent upstream
+  uint16_t cid;                   // the client's id
+  uint32_t cip, sent;
+  uint16_t cport;
+  uint64_t key;                   // question hash, guards against stray replies
+  bool used;
+};
+static Pending pending[DNS_INFLIGHT];
+static uint32_t statFwd = 0, statSendFail = 0, statEvict = 0, statStray = 0, statRebind = 0;
+static uint32_t lastUpRx = 0, lastFwd = 0, lastRebind = 0;
+
+static void dnsCacheClear() { memset(cache, 0, sizeof(cache)); cacheHits = cacheLookups = 0; }
+
+static uint64_t fnv64bytes(const uint8_t* p, size_t n) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 0x100000001b3ULL; }
+  return h;
+}
+static uint16_t be16(const uint8_t* p) { return ((uint16_t)p[0] << 8) | p[1]; }
+// Offset just past a (possibly compressed) name, or -1 when it runs off the packet.
+static int skipName(const uint8_t* p, int len, int off) {
+  while (off >= 0 && off < len) {
+    const uint8_t l = p[off];
+    if (l == 0) return off + 1;
+    if (l & 0xC0) return (off + 1 < len) ? off + 2 : -1;
+    off += 1 + l;
   }
-  return 0;
+  return -1;
+}
+// Lowest TTL among the answer records; 0 means "do not cache".
+static uint32_t answerMinTtl(const uint8_t* p, int qend, int total, int count) {
+  uint32_t ttl = 0xFFFFFFFF;
+  int off = qend;
+  for (int r = 0; r < count; r++) {
+    off = skipName(p, total, off);
+    if (off < 0 || off + 10 > total) return 0;
+    off += 4;                                     // type + class
+    const uint32_t t = ((uint32_t)p[off] << 24) | ((uint32_t)p[off + 1] << 16) |
+                       ((uint32_t)p[off + 2] << 8) | p[off + 3];
+    if (t < ttl) ttl = t;
+    off += 4;                                     // ttl
+    const uint16_t rdl = be16(p + off);
+    off += 2 + rdl;
+  }
+  return ttl == 0xFFFFFFFF ? 0 : ttl;
+}
+// Lower the TTLs of a cached answer to the time it has left, so a client does not keep it
+// longer than the upstream allowed.
+static void ageTtls(int qend, int total, uint32_t ttlSec) {
+  int off = qend;
+  for (int guard = 0; guard < 64; guard++) {
+    off = skipName(buf, total, off);
+    if (off < 0 || off + 10 > total) return;
+    off += 4;                                     // type + class
+    const uint32_t ttl = ((uint32_t)buf[off] << 24) | ((uint32_t)buf[off + 1] << 16) |
+                         ((uint32_t)buf[off + 2] << 8) | buf[off + 3];
+    if (ttl > ttlSec) {
+      buf[off] = ttlSec >> 24; buf[off + 1] = ttlSec >> 16;
+      buf[off + 2] = ttlSec >> 8; buf[off + 3] = ttlSec;
+    }
+    off += 4;                                     // ttl
+    const uint16_t rdl = be16(buf + off);
+    off += 2 + rdl;
+  }
+}
+// Rebuild a reply from the client's own header/question plus the cached tail.
+static bool cacheServe(int qend, int qlen, const IPAddress& cip, uint16_t cport) {
+  if (qend < 13 || qend > qlen || qend > (int)sizeof(buf)) return false;
+  cacheLookups++;
+  const uint64_t key = fnv64bytes(buf + 12, qend - 12);
+  const uint32_t now = millis();
+  for (int i = 0; i < DNS_CACHE_SLOTS; i++) {
+    CacheEntry& e = cache[i];
+    if (!e.used || e.key != key) continue;
+    const uint32_t age = now - e.stored;
+    if (age >= e.ttlMs) { e.used = false; continue; }
+    const int total = qend + e.len;
+    if (total > (int)sizeof(buf)) return false;
+    buf[6] = e.ancount >> 8;  buf[7] = e.ancount & 0xFF;
+    buf[8] = e.nscount >> 8;  buf[9] = e.nscount & 0xFF;
+    buf[10] = e.arcount >> 8; buf[11] = e.arcount & 0xFF;
+    buf[2] = (e.flags1 & ~0x01) | (buf[2] & 0x01);   // keep the client's RD bit
+    buf[3] = e.flags2;
+    memcpy(buf + qend, e.tail, e.len);
+    ageTtls(qend, total, (e.ttlMs - age + 999) / 1000);
+    dnsServer.beginPacket(cip, cport); dnsServer.write(buf, total); dnsServer.endPacket();
+    cacheHits++;
+    return true;
+  }
+  return false;
+}
+static void cacheStore(int qend, int total, const uint8_t* p) {
+  const int tail = total - qend;
+  if (tail <= 0 || tail > DNS_CACHE_TAIL) return;
+  if (p[2] & 0x02) return;                        // truncated: never cache
+  const int rcode = p[3] & 0x0F;
+  if (rcode != 0 && rcode != 3) return;           // only NOERROR / NXDOMAIN
+  const uint16_t an = be16(p + 6), ns = be16(p + 8), ar = be16(p + 10);
+  uint32_t ttl = an ? answerMinTtl(p, qend, total, an) : 30;   // negative answer: 30 s
+  if (ttl == 0) return;
+  if (ttl < CACHE_TTL_MIN) ttl = CACHE_TTL_MIN;
+  if (ttl > CACHE_TTL_MAX) ttl = CACHE_TTL_MAX;
+  const uint64_t key = fnv64bytes(p + 12, qend - 12);
+  const uint32_t now = millis();
+  int vict = -1; uint32_t soonest = 0xFFFFFFFF;
+  for (int i = 0; i < DNS_CACHE_SLOTS; i++) {
+    CacheEntry& e = cache[i];
+    if (e.used && e.key == key) { vict = i; break; }           // refresh in place
+    if (!e.used) { vict = i; break; }
+    const uint32_t age = now - e.stored;
+    const uint32_t rem = (age >= e.ttlMs) ? 0 : e.ttlMs - age;
+    if (rem < soonest) { soonest = rem; vict = i; }
+  }
+  if (vict < 0) return;
+  CacheEntry& e = cache[vict];
+  e.key = key; e.stored = now; e.ttlMs = ttl * 1000UL;
+  e.ancount = an; e.nscount = ns; e.arcount = ar;
+  e.flags1 = p[2]; e.flags2 = p[3];
+  e.len = (uint8_t)tail;
+  memcpy(e.tail, p + qend, tail);
+  e.used = true;
+}
+// Hand the query to upstream without waiting. `buf` keeps the client's packet; replies
+// land in handleUpstream(), which runs from loop() and never while handleDns() is inside.
+static bool forwardAsync(int qlen, int qend, uint32_t cip, uint16_t cport) {
+  if (qend < 13 || qend > qlen) return false;
+  int slot = -1;
+  for (int i = 0; i < DNS_INFLIGHT; i++) if (!pending[i].used) { slot = i; break; }
+  if (slot < 0) {                                 // full: reuse the oldest, never stall
+    uint32_t oldest = 0;
+    for (int i = 0; i < DNS_INFLIGHT; i++) {
+      const uint32_t age = millis() - pending[i].sent;
+      if (age >= oldest) { oldest = age; slot = i; }
+    }
+    statEvict++;
+  }
+  if (slot < 0) return false;
+  uint16_t txid = 0;
+  for (int tries = 0; tries < 8; tries++) {
+#if defined(ESP8266)
+    txid = (uint16_t)ESP.random();                // the ESP8266 core's EspClass has random()
+#else
+    txid = (uint16_t)esp_random();                // ESP32's EspClass has no random()
+#endif
+    bool dup = false;
+    for (int i = 0; i < DNS_INFLIGHT; i++)
+      if (pending[i].used && pending[i].txid == txid) { dup = true; break; }
+    if (!dup) break;
+  }
+  Pending& f = pending[slot];
+  f.txid = txid;
+  f.cid = be16(buf);
+  f.cip = cip; f.cport = cport; f.sent = millis();
+  f.key = fnv64bytes(buf + 12, qend - 12);
+  f.used = true;
+  const uint8_t id0 = buf[0], id1 = buf[1];
+  buf[0] = txid >> 8; buf[1] = txid & 0xFF;
+  const bool sent = upstreamCli.beginPacket(upstreamDns, UPSTREAM_PORT) &&
+                    (int)upstreamCli.write(buf, qlen) == qlen &&
+                    upstreamCli.endPacket();
+  buf[0] = id0; buf[1] = id1;
+  if (!sent) { f.used = false; statSendFail++; return false; }
+  statFwd++;
+  lastFwd = millis();
+  if (lastUpRx == 0) lastUpRx = lastFwd;
+  return true;
+}
+// Drain upstream replies (a burst of 5 needs one call), cache them and relay to the
+// client that asked. Uses `buf` on purpose: handleDns() is not running right now.
+static void handleUpstream() {
+  uint32_t now = millis();
+  for (int budget = 0; budget < 16; budget++) {
+    const int sz = upstreamCli.parsePacket(); if (sz <= 0) break;
+    const IPAddress from = upstreamCli.remoteIP();
+    const uint16_t fport = upstreamCli.remotePort();
+    const int n = upstreamCli.read(buf, sizeof(buf));
+    upstreamCli.flush();
+    if (from != upstreamDns || fport != UPSTREAM_PORT || n < 12 || sz > (int)sizeof(buf)) continue;
+    lastUpRx = now;                               // the path works, even for a stray reply
+    const uint16_t txid = be16(buf);
+    int slot = -1;
+    for (int i = 0; i < DNS_INFLIGHT; i++)
+      if (pending[i].used && pending[i].txid == txid) { slot = i; break; }
+    if (slot < 0) { statStray++; continue; }       // late reply from an abandoned query
+    char qname[256]; uint16_t qtype = 0; int qend = 0;
+    const size_t dl = parseQuery(buf, n, qname, &qtype, &qend);
+    if (!dl || qend < 13 || qend > n || fnv64bytes(buf + 12, qend - 12) != pending[slot].key) { statStray++; continue; }
+    cacheStore(qend, n, buf);
+    buf[0] = pending[slot].cid >> 8; buf[1] = pending[slot].cid & 0xFF;
+    dnsServer.beginPacket(IPAddress(pending[slot].cip), pending[slot].cport);
+    dnsServer.write(buf, n);
+    dnsServer.endPacket();
+    pending[slot].used = false;
+  }
+  for (int i = 0; i < DNS_INFLIGHT; i++)
+    if (pending[i].used && (uint32_t)(now - pending[i].sent) > INFLIGHT_TIMEOUT_MS) pending[i].used = false;
+  // Queries keep going out but nothing comes back: the socket may be wedged, or a
+  // firewall started dropping this source port. Recreate it (new port) and move on.
+  if (lastFwd && (uint32_t)(now - lastUpRx) > 4000 && (uint32_t)(now - lastFwd) < 4000 &&
+      (uint32_t)(now - lastRebind) > 10000) {
+    upstreamCli.stop(); upstreamCli.begin(0);
+    memset(pending, 0, sizeof(pending));
+    lastUpRx = now; lastRebind = now; statRebind++;
+    Serial.println("[dns] upstream silencioso: socket recriado");
+  }
 }
 // Drain a whole RX burst per call (capped, so web/OTA still get a turn) instead of
 // one packet per loop iteration. Returns true if any query was handled this call.
@@ -369,10 +579,15 @@ static bool handleDns() {
     Dev* c = getClient((uint32_t)cip);
     bool ban = c && c->banned;
     bool blocked = ban || (blockingOn && dl && numHashes && isBlocked(domain));
-    int rlen;
-    if (blocked) { rlen = buildBlocked(qend, qtype); totalBlocked++; if (c) c->blocked++; }
-    else         { rlen = forwardUpstream(qlen, qend);     totalAllowed++; if (c) c->allowed++; }
-    if (rlen > 0) { dnsServer.beginPacket(cip, cport); dnsServer.write(buf, rlen); dnsServer.endPacket(); }
+    if (blocked) {
+      int rlen = buildBlocked(qend, qtype);
+      totalBlocked++; if (c) c->blocked++;
+      dnsServer.beginPacket(cip, cport); dnsServer.write(buf, rlen); dnsServer.endPacket();
+      continue;
+    }
+    totalAllowed++; if (c) c->allowed++;
+    if (cacheServe(qend, qlen, cip, cport)) continue;
+    forwardAsync(qlen, qend, (uint32_t)cip, cport);
   }
   return did;
 }
@@ -409,6 +624,9 @@ static void handleStats() {
   String j = "{\"ip\":\"" + WiFi.localIP().toString() + "\",\"blocked\":" + totalBlocked + ",\"allowed\":" + totalAllowed +
              ",\"domains\":" + numHashes + ",\"rssi\":" + WiFi.RSSI() + ",\"temp\":" + String(temperatureRead(), 1) +
              ",\"heap\":" + ESP.getFreeHeap() + ",\"uptime\":\"" + ut + "\"" +
+             ",\"cacheHits\":" + cacheHits + ",\"cacheLookups\":" + cacheLookups +
+             ",\"fwd\":" + statFwd + ",\"fwdFail\":" + statSendFail + ",\"evict\":" + statEvict +
+             ",\"stray\":" + statStray + ",\"rebind\":" + statRebind +
              ",\"dns\":\"" + upstreamDns.toString() + "\",\"dnsSource\":\"" + upstreamSource + "\"" +
              ",\"upurl\":\"" + jesc(updateUrl) + "\",\"upiv\":" + updateIntervalH + ",\"upstat\":\"" + jesc(updateStatus) + "\"" +
              ",\"blocking\":" + (blockingOn ? "true" : "false") +
@@ -844,7 +1062,7 @@ void setup() {
       if (v == WiFi.localIP()) { web.send(400, "text/plain", "este é o próprio dispositivo; escolha outro resolver"); return; }
       upstreamSaved = v; upstreamMode = UP_CUSTOM;
     }
-    upstreamSave(); upstreamApply();
+    upstreamSave(); upstreamApply(); dnsCacheClear();   // cached answers belong to the old resolver
     Serial.printf("[dns] upstream -> %s (%s)\n", upstreamDns.toString().c_str(), upstreamSource);
     web.send(200, "text/plain", upstreamDns.toString());
   });
@@ -859,6 +1077,7 @@ void loop() {
   ArduinoOTA.handle();
   web.handleClient();
   bool busy = handleDns();
+  handleUpstream();      // answers of the queries just forwarded: one round trip for the burst
   if (!blockingOn && resumeAt && (int32_t)(millis() - resumeAt) >= 0) { blockingOn = true; resumeAt = 0; }
   if (updateUrl.length()) {               // periodic remote blocklist auto-update
     uint32_t now = millis();

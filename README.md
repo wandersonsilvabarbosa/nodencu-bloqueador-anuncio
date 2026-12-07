@@ -276,6 +276,28 @@ dig @<ip-do-c3> doubleclick.net   # -> 0.0.0.0  (bloqueado)
 dig @<ip-do-c3> github.com        # -> IP real  (encaminhado)
 ```
 
+## Desempenho do DNS (cache e limites)
+
+O firmware mantém um cache de respostas com TTL (32 entradas) e encaminha as
+consultas sem bloquear. Números medidos neste ESP8266 (4 MB, upstream Quad9):
+
+| Cenário | Antes | Agora |
+|---|---|---|
+| Consulta repetida (em cache) | ~34 ms | ~2–4 ms |
+| 5 consultas simultâneas | ~167 ms (uma de cada vez) | ~5 ms em cache / ~150 ms inéditas (uma ida ao upstream) |
+| Rajada de 16 domínios (uma página) | 5 de 16 respondidas | 11–12 de 16 |
+| 20 consultas/s por 2 s | 31 de 40 (78%) | 40 de 40 (100%) |
+
+Limites que vêm do core do ESP8266, não do firmware:
+
+- A pilha entrega os datagramas em uma cadeia de **5 pacotes** (cada um gasta dois
+  pbufs de um pool de 10). O que chega além disso é descartado; o cliente repete a
+  consulta e, com o cache, a repetição custa ~2 ms.
+- Acima de ~40 consultas/s sustentadas, o roteador/upstream passa a descartar o
+  tráfego do dispositivo por alguns segundos. O firmware detecta o silêncio,
+  recria o socket (porta nova) e volta sozinho em ~5 s — sem reiniciar.
+  Para muitos clientes de uma vez, o ideal ainda é um Raspberry Pi com Pi-hole.
+
 ## Armadilhas (aprendidas na prática)
 
 - **ModemManager** (padrão no Fedora/Ubuntu) captura `/dev/ttyACM0` e alterna
@@ -299,7 +321,7 @@ dig @<ip-do-c3> github.com        # -> IP real  (encaminhado)
 - ✅ Release semanal da blocklist + atualizações validadas (um download ruim nunca substitui uma lista funcional)
 - ✅ Resolver upstream configurável
 - ⬜ Instalador web no navegador com um clique (construído em `docs/`, precisa de hospedagem novamente)
-- ⬜ Cache de respostas DNS + encaminhamento não bloqueante (#40, #47)
+- ✅ Cache de respostas DNS + encaminhamento não bloqueante (#40, #47)
 - ⬜ Formato menor na flash (#3/#21): sufixos de 3 bytes, ~40% mais domínios por MB
 - ⬜ Atuar como servidor DHCP (distribuindo a si mesmo como DNS) para plug-and-play de verdade
 

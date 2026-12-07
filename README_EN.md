@@ -273,6 +273,28 @@ dig @<c3-ip> doubleclick.net   # -> 0.0.0.0  (blocked)
 dig @<c3-ip> github.com        # -> real IP  (forwarded)
 ```
 
+## DNS performance (cache and limits)
+
+The firmware keeps a TTL response cache (32 entries) and forwards queries without
+blocking. Numbers measured on this ESP8266 (4 MB, Quad9 upstream):
+
+| Scenario | Before | Now |
+|---|---|---|
+| Repeated lookup (cached) | ~34 ms | ~2–4 ms |
+| 5 simultaneous lookups | ~167 ms (one at a time) | ~5 ms cached / ~150 ms new (one upstream trip) |
+| 16-domain burst (one page) | 5 of 16 answered | 11–12 of 16 |
+| 20 queries/s for 2 s | 31 of 40 (78%) | 40 of 40 (100%) |
+
+Limits that come from the ESP8266 core, not the firmware:
+
+- The stack delivers datagrams in a chain of **5 packets** (each one takes two
+  pbufs out of a pool of 10). Anything beyond that is dropped; the client retries
+  and, with the cache, the retry costs ~2 ms.
+- Above ~40 sustained queries/s, the router/upstream starts dropping this device's
+  traffic for a few seconds. The firmware notices the silence, recreates the socket
+  (new port) and recovers on its own in ~5 s — no reboot.
+  For many clients at once, a Raspberry Pi running Pi-hole is still the better tool.
+
 ## Gotchas (learned the hard way)
 
 - **ModemManager** (default on Fedora/Ubuntu) grabs `/dev/ttyACM0` and toggles
@@ -296,7 +318,7 @@ dig @<c3-ip> github.com        # -> real IP  (forwarded)
 - ✅ Weekly blocklist release + validated updates (a bad download never replaces a working list)
 - ✅ Configurable upstream resolver
 - ⬜ One-click browser web-installer (built in `docs/`, needs hosting again)
-- ⬜ DNS answer cache + non-blocking forwarding (#40, #47)
+- ✅ DNS answer cache + non-blocking forwarding (#40, #47)
 - ⬜ Smaller on-flash format (#3/#21): 3-byte suffixes, ~40% more domains per MB
 - ⬜ Act as the DHCP server (hand itself out as DNS) for true plug-and-play
 
