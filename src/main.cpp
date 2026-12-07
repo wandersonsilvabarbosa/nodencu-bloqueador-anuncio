@@ -92,7 +92,7 @@ uint32_t bannedIP[MAX_BAN]; int numBanned = 0;
 String updateUrl = "";              // URL of a prebuilt blocklist.bin (e.g. GitHub release asset)
 uint32_t updateIntervalH = 24;      // hours between auto-fetches
 uint32_t lastCheckMs = 0;
-String updateStatus = "never";
+String updateStatus = "nunca";
 
 // WiFi provisioning (captive portal)
 Preferences prefs;
@@ -275,18 +275,18 @@ static Dev* getClient(uint32_t ip) {
 enum UpstreamMode { UP_BUILTIN, UP_ROUTER, UP_CUSTOM };
 static UpstreamMode upstreamMode = UP_BUILTIN;
 static IPAddress    upstreamSaved;               // the custom address, when UP_CUSTOM
-static const char*  upstreamSource = "built-in";
+static const char*  upstreamSource = "embutido";
 // 0.0.0.0 and 255.255.255.255 parse as valid IPv4 but would silently stop all forwarding.
 static bool usableResolver(const IPAddress& ip) { return (uint32_t)ip != 0 && (uint32_t)ip != 0xFFFFFFFF; }
 static void upstreamApply() {
   const IPAddress self = WiFi.localIP();
-  if (upstreamMode == UP_CUSTOM) { upstreamDns = upstreamSaved; upstreamSource = "custom"; return; }
+  if (upstreamMode == UP_CUSTOM) { upstreamDns = upstreamSaved; upstreamSource = "personalizado"; return; }
   if (upstreamMode == UP_ROUTER) {
     const IPAddress dhcp = WiFi.dnsIP(), gw = WiFi.gatewayIP();
-    if ((uint32_t)dhcp != 0 && dhcp != self) { upstreamDns = dhcp; upstreamSource = "router (dhcp)"; return; }
-    if ((uint32_t)gw != 0 && gw != self)     { upstreamDns = gw;   upstreamSource = "router (gateway)"; return; }
+    if ((uint32_t)dhcp != 0 && dhcp != self) { upstreamDns = dhcp; upstreamSource = "roteador (dhcp)"; return; }
+    if ((uint32_t)gw != 0 && gw != self)     { upstreamDns = gw;   upstreamSource = "roteador (gateway)"; return; }
   }
-  upstreamDns = UPSTREAM; upstreamSource = "built-in";
+  upstreamDns = UPSTREAM; upstreamSource = "embutido";
 }
 static void upstreamLoad() {
   upstreamMode = UP_BUILTIN;
@@ -438,7 +438,7 @@ static void handleStats() {
 static const char* CSRF_HEADER = "X-Requested-With";
 static const char* CSRF_VALUE  = "c3-adblock";
 static bool requireAuth() {
-  if (web.header(CSRF_HEADER) != CSRF_VALUE) { web.send(403, "text/plain", "missing CSRF header"); return false; }
+  if (web.header(CSRF_HEADER) != CSRF_VALUE) { web.send(403, "text/plain", "cabeçalho CSRF ausente"); return false; }
   if (web.authenticate(WEB_USER, WEB_PASS)) return true;
   web.requestAuthentication();
   return false;
@@ -477,24 +477,24 @@ static void beginBlocklistSwap(size_t expected) {    // expected = incoming size
     numHashes = 0;
     LittleFS.remove(BLOCKLIST_PATH);
   }
-  Serial.printf("[swap] incoming ~%u B, free %u B -> %s\n", (unsigned)expected, (unsigned)fsFree(),
-                swapKeptLive ? "keeping live list during update" : "freed live list first");
+  Serial.printf("[swap] recebendo ~%u B, livres %u B -> %s\n", (unsigned)expected, (unsigned)fsFree(),
+                swapKeptLive ? "mantendo a lista atual durante a atualização" : "lista atual liberada primeiro");
 }
 // Valid = non-empty, whole 5-byte entries, complete (if the size was announced), and
 // strictly ascending. The ordering check rejects HTML error pages, other forks' formats
 // and corrupted files, which the old "size % 5 == 0" test let through.
 static bool validBlocklistFile(const char* path, size_t expectSize, String& why) {
   File f = LittleFS.open(path, "r");
-  if (!f) { why = "missing"; return false; }
+  if (!f) { why = "ausente"; return false; }
   size_t sz = f.size();
-  if (!sz || sz % HASH_BYTES) { f.close(); why = "size " + String((unsigned)sz) + " not a multiple of 5"; return false; }
-  if (expectSize && sz != expectSize) { f.close(); why = "truncated (" + String((unsigned)sz) + "/" + String((unsigned)expectSize) + " B)"; return false; }
+  if (!sz || sz % HASH_BYTES) { f.close(); why = "tamanho " + String((unsigned)sz) + " não é múltiplo de 5"; return false; }
+  if (expectSize && sz != expectSize) { f.close(); why = "truncado (" + String((unsigned)sz) + "/" + String((unsigned)expectSize) + " B)"; return false; }
   uint8_t b[HASH_BYTES * 100]; uint64_t prev = 0; bool first = true; size_t idx = 0;
   while (f.available()) {
     int n = f.read(b, sizeof(b)); if (n <= 0) break;
     for (int k = 0; k + HASH_BYTES <= n; k += HASH_BYTES, idx++) {
       uint64_t v = unpackHash(b + k);
-      if (!first && v <= prev) { f.close(); why = "not a sorted blocklist (entry " + String((unsigned)idx) + ")"; return false; }
+      if (!first && v <= prev) { f.close(); why = "blocklist não ordenada (entrada " + String((unsigned)idx) + ")"; return false; }
       prev = v; first = false;
     }
   }
@@ -508,7 +508,7 @@ static bool commitNewBlocklist(size_t expectSize, String& why) {   // /blocklist
     LittleFS.rename("/blocklist.new", BLOCKLIST_PATH);
   } else {
     LittleFS.remove("/blocklist.new");
-    Serial.printf("[swap] rejected: %s%s\n", why.c_str(), swapKeptLive ? " (kept current list)" : "");
+    Serial.printf("[swap] rejeitada: %s%s\n", why.c_str(), swapKeptLive ? " (lista atual mantida)" : "");
     if (swapKeptLive) return false;                  // live list never left; nothing to reopen
   }
   reopenBlocklist();
@@ -522,21 +522,21 @@ static bool upAuthOk = false;
 static File upFile;
 static void handleUploadDone() {
   if (!upAuthOk) { web.requestAuthentication(); return; }
-  web.send(upOk ? 200 : 500, "text/plain", upOk ? String("ok") : "rejected: " + upWhy);
+  web.send(upOk ? 200 : 500, "text/plain", upOk ? String("ok") : "rejeitada: " + upWhy);
 }
 static void handleUpload() {
   HTTPUpload& u = web.upload();
   switch (u.status) {
     case UPLOAD_FILE_START:
       upAuthOk = web.header(CSRF_HEADER) == CSRF_VALUE && web.authenticate(WEB_USER, WEB_PASS);
-      if (!upAuthOk) { Serial.println("[ota] blocklist upload: auth/CSRF check failed"); break; }
+      if (!upAuthOk) { Serial.println("[ota] envio de blocklist: falha na autenticação/CSRF"); break; }
 #if defined(ESP8266)
       upOk = false; beginBlocklistSwap(0);            // size unknown here: estimated from the live list
 #else
       upOk = false; beginBlocklistSwap(web.clientContentLength());
 #endif
       upFile = LittleFS.open("/blocklist.new", "w");
-      Serial.printf("[ota] receiving %s\n", u.filename.c_str());
+      Serial.printf("[ota] recebendo %s\n", u.filename.c_str());
       break;
     case UPLOAD_FILE_WRITE:
       if (upAuthOk && upFile) upFile.write(u.buf, u.currentSize);
@@ -545,13 +545,13 @@ static void handleUpload() {
       if (!upAuthOk) break;
       if (upFile) upFile.close();
       upOk = commitNewBlocklist(0, upWhy);
-      Serial.printf("[ota] %s -> %u domains\n", upOk ? "OK" : "REJECTED", numHashes);
+      Serial.printf("[ota] %s -> %u domínios\n", upOk ? "OK" : "REJEITADA", numHashes);
       break;
     case UPLOAD_FILE_ABORTED:
       if (!upAuthOk) break;
       if (upFile) upFile.close();
       LittleFS.remove("/blocklist.new"); if (!swapKeptLive) reopenBlocklist();
-      Serial.println("[ota] aborted");
+      Serial.println("[ota] abortado");
       break;
   }
 }
@@ -568,7 +568,7 @@ static void saveUpdateCfg() {
   f.println(updateUrl); f.println(updateIntervalH); f.close();
 }
 static bool fetchBlocklist(String url) {
-  url.trim(); if (!url.length()) { updateStatus = "no url set"; return false; }
+  url.trim(); if (!url.length()) { updateStatus = "nenhuma URL definida"; return false; }
   Serial.printf("[remote] GET %s\n", url.c_str());
   WiFiClientSecure cs;
 #if defined(ESP8266)
@@ -586,13 +586,13 @@ static bool fetchBlocklist(String url) {
   HTTPClient http; http.setTimeout(20000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // GitHub release -> CDN redirect
   bool https = url.startsWith("https");
-  if (!(https ? http.begin(cs, url) : http.begin(cl, url))) { updateStatus = "begin failed"; return false; }
+  if (!(https ? http.begin(cs, url) : http.begin(cl, url))) { updateStatus = "falha ao iniciar"; return false; }
   int code = http.GET();
   if (code != HTTP_CODE_OK) { http.end(); updateStatus = "HTTP " + String(code); Serial.printf("[remote] %s\n", updateStatus.c_str()); return false; }
   int len = http.getSize();
   beginBlocklistSwap(len > 0 ? (size_t)len : 0);
   File f = LittleFS.open("/blocklist.new", "w");
-  if (!f) { http.end(); updateStatus = "fs open failed"; if (!swapKeptLive) reopenBlocklist(); return false; }
+  if (!f) { http.end(); updateStatus = "falha ao abrir o sistema de arquivos"; if (!swapKeptLive) reopenBlocklist(); return false; }
   WiFiClient* stream = http.getStreamPtr(); uint8_t b[1024]; size_t total = 0; uint32_t idle = millis();
   while (http.connected() && (len < 0 || (int)total < len)) {
     size_t avail = stream->available();
@@ -602,8 +602,8 @@ static bool fetchBlocklist(String url) {
   f.close(); http.end();
   String why;
   bool ok = commitNewBlocklist(len > 0 ? (size_t)len : 0, why);
-  updateStatus = ok ? ("ok: " + String(numHashes) + " domains")
-                    : ("rejected: " + why + (swapKeptLive ? " (kept current list)" : ""));
+  updateStatus = ok ? ("ok: " + String(numHashes) + " domínios")
+                    : ("rejeitada: " + why + (swapKeptLive ? " (lista atual mantida)" : ""));
   Serial.printf("[remote] %s\n", updateStatus.c_str());
   return ok;
 }
@@ -613,14 +613,14 @@ static bool fwAuthOk = false;
 static void handleFwUpdateDone() {
   if (!fwAuthOk) { web.requestAuthentication(); return; }
   bool ok = !Update.hasError();
-  web.send(ok ? 200 : 500, "text/plain", ok ? "ok, rebooting" : "firmware update failed");
+  web.send(ok ? 200 : 500, "text/plain", ok ? "ok, reiniciando" : "falha na atualização do firmware");
   if (ok) { delay(300); ESP.restart(); }
 }
 static void handleFwUpload() {
   HTTPUpload& u = web.upload();
   if (u.status == UPLOAD_FILE_START) {
     fwAuthOk = web.header(CSRF_HEADER) == CSRF_VALUE && web.authenticate(WEB_USER, WEB_PASS);
-    if (!fwAuthOk) { Serial.println("[fw-ota] auth/CSRF check failed, rejecting flash"); return; }
+    if (!fwAuthOk) { Serial.println("[fw-ota] falha na autenticação/CSRF, gravação rejeitada"); return; }
     Serial.printf("[fw-ota] %s\n", u.filename.c_str());
 #if defined(ESP8266)
     // The ESP8266 Updater stages the image at (end of sketch space - size) and needs a
@@ -647,7 +647,7 @@ static void handleFwUpload() {
 #else
     Update.abort();
 #endif
-    Serial.println("[fw-ota] aborted");
+    Serial.println("[fw-ota] abortado");
   }
 }
 
@@ -667,7 +667,7 @@ static bool connectWiFi() {
   const char* ssid = ss.length() ? ss.c_str() : WIFI_SSID;
   const char* pass = ss.length() ? pw.c_str() : WIFI_PASS;
   if (!ssid || !*ssid || strcmp(ssid, "YOUR_WIFI_SSID") == 0) return false;  // unconfigured
-  Serial.printf("WiFi: connecting to \"%s\"%s\n", ssid, ss.length() ? " (provisioned)" : " (secrets.h)");
+  Serial.printf("WiFi: conectando a \"%s\"%s\n", ssid, ss.length() ? " (configurado no portal)" : " (secrets.h)");
   WiFi.mode(WIFI_STA); WiFi.setSleep(false); WiFi.begin(ssid, pass);
 #if defined(WIFI_TX_POWER) && !defined(ESP8266)
   WiFi.setTxPower((wifi_power_t)WIFI_TX_POWER);    // e.g. -DWIFI_TX_POWER=WIFI_POWER_8_5dBm
@@ -679,7 +679,7 @@ static bool connectWiFi() {
   // Some C3 SuperMini boards have a badly matched antenna and only work at reduced TX
   // power (#50). If full power didn't connect, retry once at 8.5 dBm before giving up.
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("WiFi: retrying at 8.5 dBm (C3 SuperMini antenna quirk)");
+    Serial.println("WiFi: tentando novamente a 8,5 dBm (peculiaridade da antena do C3 SuperMini)");
     WiFi.disconnect(); delay(200); WiFi.begin(ssid, pass); WiFi.setTxPower(WIFI_POWER_8_5dBm);
     t0 = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { delay(250); Serial.print("."); }
@@ -692,18 +692,18 @@ static bool connectWiFi() {
 static void handlePortalRoot() {
   String html =
     "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>C3 AdBlock setup</title>"
+    "<title>Configuração do C3 AdBlock</title>"
     "<body style='font:16px system-ui,sans-serif;max-width:420px;margin:36px auto;padding:0 16px;background:#0d1117;color:#c9d1d9'>"
-    "<h2>&#128737; C3 AdBlock &mdash; WiFi setup</h2>"
-    "<p style='color:#8b949e'>Pick your network and enter its password. The device restarts and joins it.</p>"
+    "<h2>&#128737; C3 AdBlock &mdash; Configuração de WiFi</h2>"
+    "<p style='color:#8b949e'>Escolha sua rede e digite a senha. O dispositivo reinicia e entra nela.</p>"
     "<form method=POST action=/wifisave>"
     // A real <select> is usable on every phone; the datalist this used to be
     // renders an affordance in several in-app browsers but no list, so picking
     // a network looked impossible. Typing the name still covers hidden APs.
     "<select name=s style='width:100%;box-sizing:border-box;padding:11px;margin:6px 0;border-radius:6px;border:1px solid #30363d;background:#161b22;color:#c9d1d9'>" + portalOpts + "</select>"
-    "<input name=s2 placeholder='or type the WiFi name' style='width:100%;box-sizing:border-box;padding:11px;margin:6px 0;border-radius:6px;border:1px solid #30363d;background:#161b22;color:#c9d1d9'>"
-    "<input name=p type=password placeholder='Password' style='width:100%;box-sizing:border-box;padding:11px;margin:6px 0;border-radius:6px;border:1px solid #30363d;background:#161b22;color:#c9d1d9'>"
-    "<button style='width:100%;padding:12px;margin-top:8px;border-radius:6px;border:0;background:#3fb950;color:#000;font-weight:600;cursor:pointer'>Connect</button>"
+    "<input name=s2 placeholder='ou digite o nome da rede WiFi' style='width:100%;box-sizing:border-box;padding:11px;margin:6px 0;border-radius:6px;border:1px solid #30363d;background:#161b22;color:#c9d1d9'>"
+    "<input name=p type=password placeholder='Senha' style='width:100%;box-sizing:border-box;padding:11px;margin:6px 0;border-radius:6px;border:1px solid #30363d;background:#161b22;color:#c9d1d9'>"
+    "<button style='width:100%;padding:12px;margin-top:8px;border-radius:6px;border:0;background:#3fb950;color:#000;font-weight:600;cursor:pointer'>Conectar</button>"
     "</form></body>";
   web.send(200, "text/html", html);
 }
@@ -711,11 +711,11 @@ static void handleWifiSave() {
   String ss = web.arg("s2"); ss.trim();          // typed name wins
   if (!ss.length()) ss = web.arg("s");           // ...otherwise the picked one
   String pw = web.arg("p");
-  if (!ss.length()) { web.send(400, "text/plain", "missing WiFi name"); return; }
+  if (!ss.length()) { web.send(400, "text/plain", "nome da rede WiFi ausente"); return; }
   prefs.begin("wifi", false); prefs.putString("ssid", ss); prefs.putString("pass", pw); prefs.end();
   web.send(200, "text/html", "<!doctype html><meta charset=utf-8><body style='font:16px system-ui;text-align:center;margin-top:60px'>"
-                             "&#9989; Saved. Restarting and joining <b>" + htmlEscape(ss) + "</b>&hellip;<br><br>"
-                             "Reconnect your phone to your normal WiFi, then find the box at <b>c3adblock.local</b>.</body>");
+                             "&#9989; Salvo. Reiniciando e entrando em <b>" + htmlEscape(ss) + "</b>&hellip;<br><br>"
+                             "Reconecte seu celular ao seu WiFi normal e encontre o dispositivo em <b>c3adblock.local</b>.</body>");
   delay(900); ESP.restart();
 }
 // Never returns — blocks in the portal loop until creds are saved (then reboots).
@@ -730,9 +730,9 @@ static void startConfigPortal() {
   for (int attempt = 1; attempt <= 3 && n <= 0; attempt++) {
     if (attempt > 1) delay(700);
     n = WiFi.scanNetworks();
-    Serial.printf("[setup] scan %d/3: %d networks\n", attempt, n);
+    Serial.printf("[setup] varredura %d/3: %d redes\n", attempt, n);
   }
-  portalOpts = "<option value=''>-- pick your network --</option>";
+  portalOpts = "<option value=''>-- escolha sua rede --</option>";
   for (int i = 0; i < n && i < 15; i++) {
     const String s = WiFi.SSID(i);
     portalOpts += "<option value='" + htmlEscape(s) + "'>" + htmlEscape(s) + "</option>";
@@ -749,7 +749,7 @@ static void startConfigPortal() {
   web.on("/wifisave", HTTP_POST, handleWifiSave);
   web.onNotFound(handlePortalRoot);            // any captive-portal probe -> the form
   web.begin();
-  Serial.printf("\n[setup] No WiFi. Join open network \"%s\" and a setup page pops up (or http://%s)\n",
+  Serial.printf("\n[setup] Sem WiFi. Conecte-se à rede aberta \"%s\" e a página de configuração aparecerá (ou http://%s)\n",
                 ap, apIP.toString().c_str());
   // A configured device that merely failed to join (router rebooting, weak signal) must not
   // get stuck here: if nobody is using the portal, reboot and retry WiFi every 3 minutes.
@@ -758,27 +758,27 @@ static void startConfigPortal() {
   while (true) {
     dnsPortal.processNextRequest(); web.handleClient(); delay(2);
     if (WiFi.softAPgetStationNum() > 0) t0 = millis();          // someone is setting it up
-    if (configured && millis() - t0 > 180000UL) { Serial.println("[setup] retrying WiFi"); ESP.restart(); }
+    if (configured && millis() - t0 > 180000UL) { Serial.println("[setup] tentando WiFi novamente"); ESP.restart(); }
   }
 }
 
 void setup() {
   Serial.begin(115200); delay(300);
-  Serial.println("\n[c3-adblock] booting");
+  Serial.println("\n[c3-adblock] iniciando");
 #if defined(ESP8266)
-  if (!LittleFS.begin()) Serial.println("LittleFS FAILED");  // ESP8266's begin() takes no args and auto-formats
+  if (!LittleFS.begin()) Serial.println("LittleFS FALHOU");  // ESP8266's begin() takes no args and auto-formats
 #else
-  if (!LittleFS.begin(true)) Serial.println("LittleFS FAILED");
+  if (!LittleFS.begin(true)) Serial.println("LittleFS FALHOU");
 #endif
   blocklist = LittleFS.open(BLOCKLIST_PATH, "r");
   if (blocklist) {
     numHashes = blocklist.size() / HASH_BYTES;
-    Serial.printf("blocklist: %u domains\n", numHashes);
+    Serial.printf("blocklist: %u domínios\n", numHashes);
     buildFlashIndex();
   }
   loadCustom(); loadBanned(); loadUpdateCfg(); upstreamLoad();
-  Serial.printf("custom: %d, banned: %d\n", numCustom, numBanned);
-  Serial.printf("[mem] free heap %u bytes\n", (unsigned)ESP.getFreeHeap());
+  Serial.printf("personalizados: %d, banidos: %d\n", numCustom, numBanned);
+  Serial.printf("[mem] heap livre %u bytes\n", (unsigned)ESP.getFreeHeap());
 
   // Hold BOOT at power-on to wipe saved WiFi and force the setup portal.
 #if defined(ESP8266)
@@ -791,18 +791,18 @@ void setup() {
   pinMode(BOOT_PIN, INPUT_PULLUP);
   if (digitalRead(BOOT_PIN) == LOW) { delay(60);
     if (digitalRead(BOOT_PIN) == LOW) { prefs.begin("wifi", false); prefs.clear(); prefs.end();
-      Serial.println("[setup] BOOT held -> cleared saved WiFi"); } }
+      Serial.println("[setup] BOOT pressionado -> WiFi salvo apagado"); } }
 
   if (!connectWiFi()) startConfigPortal();   // portal blocks + reboots on save; returns only when connected
-  Serial.printf("WiFi up: %s\n", WiFi.localIP().toString().c_str());
+  Serial.printf("WiFi conectado: %s\n", WiFi.localIP().toString().c_str());
   upstreamApply();                              // DHCP is up now (matters for "router" mode)
-  Serial.printf("upstream DNS: %s (%s)\n", upstreamDns.toString().c_str(), upstreamSource);
-  if (MDNS.begin("c3adblock")) { MDNS.addService("http", "tcp", 80); Serial.println("dashboard: http://c3adblock.local"); }
+  Serial.printf("DNS upstream: %s (%s)\n", upstreamDns.toString().c_str(), upstreamSource);
+  if (MDNS.begin("c3adblock")) { MDNS.addService("http", "tcp", 80); Serial.println("painel: http://c3adblock.local"); }
 
   if (strcmp(WEB_PASS, "CHANGE_ME_WEB_PASSWORD") == 0 || strcmp(OTA_PASS, "CHANGE_ME_OTA_PASSWORD") == 0)
-    Serial.println("[WARN] secrets.h still has placeholder WEB_PASS/OTA_PASS — those are public "
-                    "(they're in the repo's example file). Set real values before trusting this "
-                    "device on a network you don't fully control.");
+    Serial.println("[AVISO] secrets.h ainda tem WEB_PASS/OTA_PASS de exemplo — eles são públicos "
+                    "(estão no arquivo de exemplo do repositório). Defina valores reais antes de confiar "
+                    "neste dispositivo em uma rede que você não controla totalmente.");
 
   dnsServer.begin(DNS_PORT); upstreamCli.begin(0);
 #if defined(ESP8266)
@@ -819,10 +819,10 @@ void setup() {
     if (!requireAuth()) return;
     long s = web.hasArg("s") ? web.arg("s").toInt() : 0;
     blockingOn = false; resumeAt = (s > 0) ? millis() + (uint32_t)s * 1000UL : 0;
-    web.send(200, "text/plain", "paused");
+    web.send(200, "text/plain", "pausado");
   });
-  web.on("/resume", []() { if (!requireAuth()) return; blockingOn = true; resumeAt = 0; web.send(200, "text/plain", "resumed"); });
-  web.on("/forgetwifi", []() { if (!requireAuth()) return; web.send(200, "text/plain", "cleared — rebooting into setup portal");
+  web.on("/resume", []() { if (!requireAuth()) return; blockingOn = true; resumeAt = 0; web.send(200, "text/plain", "retomado"); });
+  web.on("/forgetwifi", []() { if (!requireAuth()) return; web.send(200, "text/plain", "limpo — reiniciando no portal de configuração");
     prefs.begin("wifi", false); prefs.clear(); prefs.end(); delay(500); ESP.restart(); });
   web.on("/upload", HTTP_POST, handleUploadDone, handleUpload);      // blocklist OTA (auth inside handleUpload)
   web.on("/update", HTTP_POST, handleFwUpdateDone, handleFwUpload);  // firmware OTA (auth inside handleFwUpload)
@@ -839,9 +839,9 @@ void setup() {
     else if (web.hasArg("router")) upstreamMode = UP_ROUTER;
     else {
       IPAddress v;
-      if (!v.fromString(web.arg("ip"))) { web.send(400, "text/plain", "not an IPv4 address"); return; }
-      if (!usableResolver(v)) { web.send(400, "text/plain", "0.0.0.0 / broadcast is not a resolver"); return; }
-      if (v == WiFi.localIP()) { web.send(400, "text/plain", "that is this device; pick another resolver"); return; }
+      if (!v.fromString(web.arg("ip"))) { web.send(400, "text/plain", "não é um endereço IPv4"); return; }
+      if (!usableResolver(v)) { web.send(400, "text/plain", "0.0.0.0 / broadcast não é um resolver"); return; }
+      if (v == WiFi.localIP()) { web.send(400, "text/plain", "este é o próprio dispositivo; escolha outro resolver"); return; }
       upstreamSaved = v; upstreamMode = UP_CUSTOM;
     }
     upstreamSave(); upstreamApply();
@@ -852,7 +852,7 @@ void setup() {
   ArduinoOTA.setHostname("c3adblock");   // pio run -t upload --upload-port c3adblock.local
   ArduinoOTA.setPassword(OTA_PASS);      // network OTA was unauthenticated upstream
   ArduinoOTA.begin();
-  Serial.println("DNS :53 + dashboard :80 + OTA up");
+  Serial.println("DNS :53 + painel :80 + OTA ativo");
 }
 
 void loop() {

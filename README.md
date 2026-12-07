@@ -1,311 +1,317 @@
 # esp32-c3-adblock
 
-[日本語 README](README_JP.md)
+[English](README_EN.md) | [日本語](README_JP.md)
 
-A **Pi-hole-style DNS ad-blocker** that runs on a **$2 ESP32-C3** — *no PSRAM required*.
-Also builds for the **ESP8266** (NodeMCU / D1 mini, 4 MB flash) — see [ESP8266 notes](#esp8266-notes).
+> 🇧🇷 **Fork em português (pt-BR).** Este documento é a tradução completa do README original do
+> projeto [esp32-c3-adblock](https://github.com/M-Abozaid/esp32-c3-adblock), de M-Abozaid.
+> Neste fork, o firmware, a interface web e o instalador também foram traduzidos para o português.
 
-> 📰 Featured on [Tom's Hardware](https://www.tomshardware.com/networking/clever-hacker-fits-537-000-domains-in-a-tiny-usd5-esp32-ad-blocking-dongle-firmware-uses-only-around-50kb-of-ram-and-can-answer-blocked-lookups-in-10-milliseconds), [XDA Developers](https://www.xda-developers.com/this-tiny-esp32-powered-gadget-blocks-537000-domains-only-uses-50kb-of-ram/), and [Korben](https://korben.info/en/half-million-ad-blocking-domains-50kb-ram-esp32.html).
+Um **bloqueador de anúncios DNS estilo Pi-hole** que roda em um **ESP32-C3 de US$ 2** — *sem necessidade de PSRAM*.
+Também compila para o **ESP8266** (NodeMCU / D1 mini, 4 MB de flash) — veja as [notas sobre o ESP8266](#notas-sobre-o-esp8266).
 
-The trick everyone misses: you don't need to keep the blocklist in RAM. Store the
-domains as **sorted 40-bit hashes in flash** and binary-search them. 140,000+ domains
-fit in ~0.7 MB of flash and are matched in ~10 ms, using **~50 KB of RAM**.
+> 📰 Destaque no [Tom's Hardware](https://www.tomshardware.com/networking/clever-hacker-fits-537-000-domains-in-a-tiny-usd5-esp32-ad-blocking-dongle-firmware-uses-only-around-50kb-of-ram-and-can-answer-blocked-lookups-in-10-milliseconds), [XDA Developers](https://www.xda-developers.com/this-tiny-esp32-powered-gadget-blocks-537000-domains-only-uses-50kb-of-ram/) e [Korben](https://korben.info/en/half-million-ad-blocking-domains-50kb-ram-esp32.html).
+
+O truque que todo mundo esquece: você não precisa manter a blocklist na RAM. Guarde os
+domínios como **hashes de 40 bits ordenados na flash** e faça busca binária. Mais de 140 mil domínios
+cabem em ~0,7 MB de flash e são localizados em ~10 ms, usando **~50 KB de RAM**.
 
 ```
-query in ──▶ extract domain ──▶ FNV-1a hash (+ parent suffixes)
-         ──▶ binary-search the flash hash table
-              ├─ hit  ──▶ answer 0.0.0.0   (sinkholed)
-              └─ miss ──▶ forward to upstream resolver, relay the reply
+consulta ──▶ extrai o domínio ──▶ hash FNV-1a (+ sufixos pai)
+          ──▶ busca binária na tabela de hashes da flash
+               ├─ acerto ──▶ responde 0.0.0.0   (bloqueado)
+               └─ erro   ──▶ encaminha ao resolver upstream, repassa a resposta
 ```
 
-## Why this is interesting
+## Por que isso é interessante
 
-Most ESP32 DNS sinkholes load the blocklist (domain *strings*) into RAM, so they
-demand PSRAM. This project stores fixed **5-byte (40-bit) hashes in flash** instead:
+A maioria dos DNS sinkholes para ESP32 carrega a blocklist (as *strings* dos domínios) na
+RAM, então exige PSRAM. Este projeto armazena **hashes fixos de 5 bytes (40 bits) na flash**:
 
-| | string-in-RAM approach | this (hash-in-flash) |
+| | abordagem com strings na RAM | esta (hash na flash) |
 |---|---|---|
-| Hardware | ESP32 + PSRAM (~$8) | ESP32-C3, no PSRAM (~$2) |
-| 141k domains | ~2.5 MB of RAM | **0.67 MB of flash** |
-| RAM used | most of it | **~50 KB** |
-| Lookup | string compare | ~18 flash reads (~10 ms incl. WiFi RTT) |
-| Collisions | n/a | 0 at 141k (1 at 537k) |
+| Hardware | ESP32 + PSRAM (~US$ 8) | ESP32-C3, sem PSRAM (~US$ 2) |
+| 141 mil domínios | ~2,5 MB de RAM | **0,67 MB de flash** |
+| RAM usada | quase toda | **~50 KB** |
+| Consulta | comparação de strings | ~18 leituras de flash (~10 ms incl. RTT do WiFi) |
+| Colisões | n/a | 0 com 141 mil (1 com 537 mil) |
 
-**Why 40 bits?** It's the sweet spot for this flash budget. Collisions follow the
-birthday bound — at 141k domains you get ~0, at 537k about 1 (i.e. one unlucky
-domain gets over-blocked). Dropping to 32 bits would save 20% of the flash but
-cost ~7 collisions at 250k; going to 64 bits wastes 3 bytes per domain to solve
-a problem you don't have.
+**Por que 40 bits?** É o ponto ideal para este orçamento de flash. As colisões seguem o
+limite do aniversário — com 141 mil domínios você tem ~0, com 537 mil cerca de 1 (ou seja, um
+domínio azarado é bloqueado a mais). Cair para 32 bits economizaria 20% da flash, mas
+custaria ~7 colisões com 250 mil; ir para 64 bits desperdiça 3 bytes por domínio para resolver
+um problema que você não tem.
 
-The same trick works on bigger chips — it isn't a C3 workaround. On a 16 MB
-ESP32-S3 these hashes hold **~2.7M domains** vs ~466k for strings in 8 MB of
-PSRAM. Hashes in flash beat strings in PSRAM basically everywhere; the C3 just
-makes it undeniable.
+O mesmo truque funciona em chips maiores — não é uma gambiarra para o C3. Em um ESP32-S3
+com 16 MB, esses hashes guardam **~2,7 milhões de domínios**, contra ~466 mil para strings
+em 8 MB de PSRAM. Hashes na flash vencem strings na PSRAM basicamente em qualquer cenário;
+o C3 só torna isso indiscutível.
 
 ## Hardware
 
-- Any **ESP32-C3** board (tested on a C3 SuperMini), 4 MB flash, **no PSRAM needed**
-- Classic **ESP32** (DevKit / WROOM, 4 MB) also builds: `pio run -e esp32dev -t upload` and `pio run -e esp32dev -t uploadfs` (confirmed on real hardware in #40; the C3 is the main tested target). Its temperature reading is uncalibrated, so treat it as approximate.
-- **ESP8266** (NodeMCU / D1 mini / any ESP8266EX with 4 MB flash) also builds: `pio run -e esp8266 -t upload` — see [ESP8266 notes](#esp8266-notes) for what changes
-- Power it from a **stable USB source** (a phone charger or your router's USB port).
-  Cheap/loose USB-C→A adapters can brown out the radio during WiFi transmit.
-- A **USB-A → USB-C dongle** lets it plug straight into the spare USB port on the
-  back of most routers — no power supply, no extra box.
+- Qualquer placa **ESP32-C3** (testado em um C3 SuperMini), 4 MB de flash, **sem PSRAM**
+- **ESP32** clássico (DevKit / WROOM, 4 MB) também compila: `pio run -e esp32dev -t upload` e `pio run -e esp32dev -t uploadfs` (confirmado em hardware real na issue #40; o C3 é o alvo principal testado). A leitura de temperatura não é calibrada, então trate-a como aproximada.
+- **ESP8266** (NodeMCU / D1 mini / qualquer ESP8266EX com 4 MB de flash) também compila: `pio run -e esp8266 -t upload` — veja as [notas sobre o ESP8266](#notas-sobre-o-esp8266) para o que muda
+- Alimente com uma **fonte USB estável** (carregador de celular ou porta USB do roteador).
+  Adaptadores USB-C→A baratos/folgados podem causar queda de tensão no rádio durante a transmissão WiFi.
+- Um **dongle USB-A → USB-C** permite plugá-lo direto na porta USB livre na traseira da
+  maioria dos roteadores — sem fonte, sem caixa extra.
 
-### ESP8266 notes
+### Notas sobre o ESP8266
 
-The ESP8266 runs the blocker too — it never had PSRAM to begin with, and the whole
-blocklist lives in flash as 40-bit hashes either way. It is the slowest and most
-cramped target, but it is the cheapest board you can plug into a router.
+O ESP8266 também roda o bloqueador — ele nunca teve PSRAM para começar, e a blocklist
+inteira vive na flash como hashes de 40 bits de qualquer forma. É o alvo mais lento e mais
+apertado, mas é a placa mais barata que você pode plugar em um roteador.
 
 ```bash
 pio run -e esp8266 -t upload
 pio run -e esp8266 -t uploadfs
 ```
 
-What changes on the ESP8266 (the C3 and classic-ESP32 builds are untouched):
+O que muda no ESP8266 (as builds do C3 e do ESP32 clássico não são afetadas):
 
 | | ESP32-C3 | ESP8266 |
 |---|---|---|
-| Flash used | ~1.24 MB | ~0.50 MB of a 1,044,464-byte app slot |
-| Static RAM | 78 KB of 320 KB | 44 KB of 80 KB |
-| Flash index (`INDEX_ENTRIES`) | 4096 | 1024 |
-| Hash cache (`CACHE_SIZE`) | 256 | 64 |
-| Tracked clients / custom domains | 96 / 200 | 32 / 50 |
-| Client identification | IP + MAC (lwIP ARP table) | IP only (no ARP table exposed) |
-| Temperature reading | internal sensor | 0 °C (no sensor) |
-| Filesystem | 1.3 MB LittleFS | 1 MB LittleFS |
+| Flash usada | ~1,24 MB | ~0,50 MB de um slot de app de 1.044.464 bytes |
+| RAM estática | 78 KB de 320 KB | 44 KB de 80 KB |
+| Índice na flash (`INDEX_ENTRIES`) | 4096 | 1024 |
+| Cache de hashes (`CACHE_SIZE`) | 256 | 64 |
+| Clientes rastreados / domínios personalizados | 96 / 200 | 32 / 50 |
+| Identificação de clientes | IP + MAC (tabela ARP do lwIP) | somente IP (sem tabela ARP exposta) |
+| Leitura de temperatura | sensor interno | 0 °C (sem sensor) |
+| Sistema de arquivos | LittleFS de 1,3 MB | LittleFS de 1 MB |
 
-The smaller index still resolves the 112,556-domain default list with no misses: the
-widest bucket is 112 hashes, well inside the 256-hash scan window, so every stored
-hash stays reachable. If you load a much larger list, raise `INDEX_ENTRIES` and keep
-`MAX_RANGE >= ceil(domains / INDEX_ENTRIES)` — `inFlash()` clamps the bucket it scans
-to `MAX_RANGE`, so a too-small value silently misses hashes.
+O índice menor ainda resolve a lista padrão de 112.556 domínios sem erros: o maior bucket
+tem 112 hashes, bem dentro da janela de varredura de 256 hashes, então todo hash armazenado
+continua alcançável. Se você carregar uma lista muito maior, aumente `INDEX_ENTRIES` e mantenha
+`MAX_RANGE >= ceil(domínios / INDEX_ENTRIES)` — `inFlash()` limita o bucket varrido
+a `MAX_RANGE`, então um valor pequeno demais perde hashes silenciosamente.
 
-Two shims make it work: `src/prefs_shim.h` backs the ESP32's NVS `Preferences` API
-with the ESP8266's EEPROM, and `getMac()` is stubbed out (the ESP8266 exposes no ARP
-table). Firmware OTA stages the image in the free sketch space between the app and
-the filesystem, and the HTTPS blocklist fetch uses BearSSL (`setInsecure()`,
-`setBufferSizes(8192, 1024)`) instead of mbedTLS.
+Dois shims fazem isso funcionar: `src/prefs_shim.h` implementa a API `Preferences` (NVS do
+ESP32) sobre a EEPROM do ESP8266, e `getMac()` é substituído por um stub (o ESP8266 não
+expõe tabela ARP). O OTA de firmware grava a imagem no espaço livre entre o app e o
+sistema de arquivos, e o download HTTPS da blocklist usa BearSSL (`setInsecure()`,
+`setBufferSizes(8192, 1024)`) em vez de mbedTLS.
 
-### Enclosure
+### Carcaça
 
-A printable case for the C3 SuperMini: [`hardware/esp32-c3-supermini-enclosure.stl`](hardware/esp32-c3-supermini-enclosure.stl)
+Uma case imprimível para o C3 SuperMini: [`hardware/esp32-c3-supermini-enclosure.stl`](hardware/esp32-c3-supermini-enclosure.stl)
 
-Printing notes:
-- No supports needed; 0.2 mm layers, ~15% infill is plenty.
-- **Keep the antenna end clear.** The C3's PCB antenna is the zig-zag trace on the
-  short edge opposite the USB-C port — don't bury it in solid plastic or put metal
-  near it, or your RSSI will suffer.
-- Leave the vents open: the board idles around 45–55 °C.
+Notas de impressão:
+- Não precisa de suportes; camadas de 0,2 mm e ~15% de preenchimento bastam.
+- **Mantenha a extremidade da antena livre.** A antena de PCB do C3 é a trilha em zigue-zague na
+  borda curta oposta à porta USB-C — não a enterre em plástico sólido nem coloque metal
+  perto dela, ou seu RSSI vai sofrer.
+- Deixe as aberturas de ventilação livres: a placa fica em repouso entre 45–55 °C.
 
-The C3 case does **not** fit an ESP8266 dev board (it is 44 × 25 mm, sized for
-the SuperMini footprint). For NodeMCU / D1 mini class boards use the parametric
-case: [`hardware/esp8266-enclosure.py`](hardware/esp8266-enclosure.py) writes the
-STL itself (no CAD tool needed), and
-[`hardware/esp8266-enclosure.scad`](hardware/esp8266-enclosure.scad) is the same
-geometry for OpenSCAD. Pre-generated for the 30 × 58 mm NodeMCU:
+A case do C3 **não** serve em uma placa ESP8266 (ela tem 44 × 25 mm, dimensionada para
+o formato SuperMini). Para placas da classe NodeMCU / D1 mini, use a case paramétrica:
+[`hardware/esp8266-enclosure.py`](hardware/esp8266-enclosure.py) gera o STL sozinho (sem
+ferramenta CAD), e [`hardware/esp8266-enclosure.scad`](hardware/esp8266-enclosure.scad) é a mesma
+geometria para OpenSCAD. Pré-gerada para o NodeMCU de 30 × 58 mm:
 [`hardware/esp8266-nodemcu-enclosure.stl`](hardware/esp8266-nodemcu-enclosure.stl)
 
-Measure the board first — width across the two header rows, and length from the
-USB end to the antenna end — then regenerate:
+Meça a placa primeiro — largura entre as duas fileiras de pinos e comprimento da
+extremidade USB até a extremidade da antena — depois regenere:
 
 ```
 python3 hardware/esp8266-enclosure.py --board-w 30 --board-l 58 --out case.stl
 ```
 
-It is a tray: the board drops in from the top, the side ribs catch the header
-strips, the end wall leaves a slot for the USB plug, and the antenna end is left
-open. Same printing notes as above.
+É uma bandeja: a placa entra por cima, as nervuras laterais prendem as barras de pinos, a
+parede final deixa uma abertura para o plugue USB e a extremidade da antena fica aberta.
+As mesmas notas de impressão acima se aplicam.
 
-## Build & flash (PlatformIO)
+## Compilar e gravar (PlatformIO)
 
-One USB flash to get going — after that, **firmware and blocklist both update over WiFi** (see below).
+Uma única gravação USB para começar — depois disso, **firmware e blocklist são atualizados por WiFi** (veja abaixo).
 
-> ⚠️ Use a **current PlatformIO** — the VSCode PlatformIO extension's bundled core, or
-> `pip install -U platformio` in a venv. The distro/apt `platformio` package (e.g. 4.3.4) is
-> too old and fails with `AttributeError: ... 'resultcallback'` (issue #4). The platform version is
-> pinned in `platformio.ini` (newer ones build the C3 image too big for the OTA slot).
+> ⚠️ Use um **PlatformIO atual** — o core embutido na extensão PlatformIO do VSCode, ou
+> `pip install -U platformio` em um venv. O pacote `platformio` da distro/apt (ex.: 4.3.4) é
+> antigo demais e falha com `AttributeError: ... 'resultcallback'` (issue #4). A versão da plataforma está
+> fixada no `platformio.ini` (versões mais novas geram a imagem do C3 grande demais para o slot de OTA).
 
 ```bash
-# 1. copy the secrets template (gitignored, stays local) and edit it:
-#    - WIFI_SSID / WIFI_PASS are optional — leave the placeholders and use the
-#      on-device setup portal instead (below).
-#    - WEB_USER / WEB_PASS / OTA_PASS are NOT optional: they gate the dashboard's
-#      state-changing endpoints (/ban, /addblock, /upload, /update, /setupdate,
-#      /forgetwifi) and network OTA. Pick real values — these used to be wide
-#      open to anyone on the LAN.
+# 1. copie o modelo de secrets (ignorado pelo git, fica local) e edite-o:
+#    - WIFI_SSID / WIFI_PASS são opcionais — deixe os placeholders e use o
+#      portal de configuração no próprio dispositivo (abaixo).
+#    - WEB_USER / WEB_PASS / OTA_PASS NÃO são opcionais: eles protegem os
+#      endpoints do painel que alteram estado (/ban, /addblock, /upload, /update, /setupdate,
+#      /forgetwifi) e o OTA pela rede. Escolha valores reais — eles costumavam ficar
+#      abertos para qualquer um na LAN.
 cp src/secrets.example.h src/secrets.h
-#    then edit src/secrets.h
+#    depois edite src/secrets.h
 
-# 2. build the blocklist hash table (default = StevenBlack base + Hagezi Light,
-#    ~100k entries, WhatsApp/social safe)
+# 2. compile a tabela de hashes da blocklist (padrão = StevenBlack base + Hagezi Light,
+#    ~100 mil entradas, compatível com WhatsApp/redes sociais)
 python3 tools/build_blocklist.py data/blocklist.bin
 
-# 3. flash firmware + the blocklist filesystem (the one and only USB flash)
+# 3. grave o firmware + o sistema de arquivos da blocklist (a única gravação USB)
 pio run -t upload
-pio run -t uploadfs          # classic ESP32: add -e esp32dev to BOTH commands
+pio run -t uploadfs          # ESP32 clássico: adicione -e esp32dev a AMBOS os comandos
 
-# 4. watch it boot, note the IP / open the dashboard
+# 4. observe o boot, anote o IP / abra o painel
 pio device monitor          # -> http://c3adblock.local
 ```
 
-### Your own blocklists
+### Suas próprias listas de bloqueio
 
-`build_blocklist.py OUT.bin [SOURCE ...]` takes any mix of URLs and local files, in any of
-these formats:
+`build_blocklist.py SAÍDA.bin [FONTE ...]` aceita qualquer combinação de URLs e arquivos locais, em qualquer um
+destes formatos:
 
-- **hosts files** — `0.0.0.0 ads.example.com tracker.example.com` (all domains on the line are included)
-- **plain domain lists** — one domain per line
-- **AdGuard / Adblock basic rules** — `||ads.example.com^` blocks, `@@||ok.example.com^`
-  removes a domain (e.g. to mirror an AdGuard Home allowlist)
+- **arquivos hosts** — `0.0.0.0 ads.example.com tracker.example.com` (todos os domínios da linha são incluídos)
+- **listas simples de domínios** — um domínio por linha
+- **regras básicas AdGuard / Adblock** — `||ads.example.com^` bloqueia, `@@||ok.example.com^`
+  remove um domínio (por exemplo, para espelhar uma allowlist do AdGuard Home)
 
-A blocked domain also blocks its subdomains. Rules a DNS hash list can't express (regex,
-wildcards, `$` modifiers, cosmetic `##` rules) are skipped and counted. An `@@` rule only
-un-blocks that exact entry — it can't carve a subdomain out of a blocked parent. If a source
-can't be downloaded the build stops instead of silently producing a smaller list
-(`--allow-missing` to override).
+Um domínio bloqueado também bloqueia seus subdomínios. Regras que uma lista de hashes DNS não
+consegue expressar (regex, curingas, modificadores `$`, regras cosméticas `##`) são ignoradas e
+contabilizadas. Uma regra `@@` só desbloqueia aquela entrada exata — ela não consegue abrir
+uma exceção de subdomínio dentro de um domínio pai bloqueado. Se uma fonte não puder ser
+baixada, a compilação para em vez de gerar silenciosamente uma lista menor
+(`--allow-missing` para ignorar).
 
-### WiFi setup (no re-flash needed)
+### Configuração de WiFi (sem regravar)
 
-If it can't connect (or you never set `secrets.h`), it starts an open access point
-**`C3-AdBlock-XXXX`** with a captive portal — join it from a phone, pick your network,
-type the password, done. To move it to a new network later: click **Forget WiFi** on
-the dashboard, or hold the **BOOT** button while powering on, and the setup portal
-comes back. (`/forgetwifi` requires auth now, so it's no longer a bare URL you can
-just visit — see Security below.)
+Se não conseguir conectar (ou se você nunca configurou o `secrets.h`), ele inicia um ponto de acesso aberto
+**`C3-AdBlock-XXXX`** com um portal cativo — conecte pelo celular, escolha sua rede,
+digite a senha, pronto. Para mudá-lo de rede depois: clique em **Esquecer WiFi** no
+painel, ou segure o botão **BOOT** ao ligar, e o portal de configuração
+volta. (`/forgetwifi` agora exige autenticação, então não é mais uma URL aberta que você pode
+simplesmente visitar — veja Segurança abaixo.)
 
-Some C3 SuperMini boards have a poorly matched antenna and misbehave at full TX power
-(#50). The setup AP always runs at 8.5 dBm, and if the C3 can't join your WiFi at full
-power it retries once at 8.5 dBm. To pin a power level, build with e.g.
-`-DWIFI_TX_POWER=WIFI_POWER_8_5dBm` in `build_flags`.
+Algumas placas C3 SuperMini têm antena mal casada e se comportam mal na potência máxima de TX
+(#50). O AP de configuração sempre roda a 8,5 dBm, e se o C3 não conseguir entrar no seu WiFi em potência
+máxima ele tenta mais uma vez a 8,5 dBm. Para fixar um nível de potência, compile com por exemplo
+`-DWIFI_TX_POWER=WIFI_POWER_8_5dBm` em `build_flags`.
 
-## Over-the-air updates (no more USB)
+## Atualizações over-the-air (sem mais USB)
 
-The dashboard at **http://c3adblock.local** does it all:
+O painel em **http://c3adblock.local** faz tudo:
 
-- **Blocklist** — drop a freshly built `blocklist.bin` into *Blocklist → Upload*, or set a
-  URL under *Remote auto-update* and the device pulls a prebuilt `blocklist.bin`
-  on a schedule. A fresh default list is rebuilt **every Monday** by GitHub Actions and
-  published at a stable URL, so pasting this once keeps a device current on its own:
+- **Blocklist** — arraste um `blocklist.bin` recém-compilado para *Blocklist → Enviar*, ou defina uma
+  URL em *Atualização automática remota* e o dispositivo baixa um `blocklist.bin` pré-compilado
+  periodicamente. Uma lista padrão nova é recompilada **toda segunda-feira** pelo GitHub Actions e
+  publicada em uma URL estável, então colar isto uma vez mantém o dispositivo atualizado sozinho:
   `https://github.com/M-Abozaid/esp32-c3-adblock/releases/download/blocklist/blocklist.bin`
-- **Firmware** — upload `.pio/build/c3/firmware.bin` under *Firmware → OTA update*; the
-  device verifies it and reboots into the new image. Or push over WiFi from the CLI:
+- **Firmware** — envie `.pio/build/c3/firmware.bin` em *Firmware → Atualização OTA*; o
+  dispositivo verifica e reinicia na nova imagem. Ou envie por WiFi pela CLI:
   ```bash
   pio run -t upload --upload-port c3adblock.local --upload-protocol espota
   ```
 
-**4 MB flash tradeoff:** firmware OTA needs *two* app slots, which leaves ~1.3 MB for the
-blocklist (**~250k domains max**). The aggressive 537k "ultimate" list only fits the
-single-app partition table (no firmware OTA). Pick your tradeoff in `partitions.csv`.
+**Tradeoff dos 4 MB de flash:** o OTA de firmware precisa de *dois* slots de app, o que deixa ~1,3 MB para a
+blocklist (**máximo de ~250 mil domínios**). A lista agressiva de 537 mil "ultimate" só cabe na
+tabela de partições de app único (sem OTA de firmware). Escolha seu tradeoff em `partitions.csv`.
 
-## Security
+## Segurança
 
-The dashboard's read-only view (`/`, `/stats.json`) stays open, but every
-state-changing endpoint requires **HTTP Basic Auth** (`WEB_USER`/`WEB_PASS` from
+A visualização somente leitura do painel (`/`, `/stats.json`) continua aberta, mas todo
+endpoint que altera estado exige **HTTP Basic Auth** (`WEB_USER`/`WEB_PASS` do
 `secrets.h`):
 
 - `/ban`, `/addblock`, `/unblock`, `/forgetwifi`
-- `/upload`, `/update` (blocklist and firmware OTA)
+- `/upload`, `/update` (OTA de blocklist e firmware)
 - `/setupdate`, `/fetchnow`
 
-Network OTA (`ArduinoOTA`, e.g. `pio run -t upload --upload-port c3adblock.local
---upload-protocol espota`) requires `OTA_PASS` from the same file.
+O OTA de rede (`ArduinoOTA`, ex.: `pio run -t upload --upload-port c3adblock.local
+--upload-protocol espota`) exige o `OTA_PASS` do mesmo arquivo.
 
-Without this, anyone who could reach the device on the LAN could reflash it
-with arbitrary firmware or rewrite the blocklist with zero credentials — worth
-knowing given the device sits in the path of every DNS query on your network.
-Custom blocked-domain names are also HTML-escaped before being rendered on the
-dashboard, closing a stored-XSS path where a domain string containing markup
-(added via `/addblock`) would otherwise execute in the viewing browser.
+Sem isso, qualquer pessoa que alcançasse o dispositivo na LAN poderia regravá-lo
+com firmware arbitrário ou reescrever a blocklist sem nenhuma credencial — vale
+saber, considerando que o dispositivo fica no caminho de toda consulta DNS da sua rede.
+Nomes de domínios bloqueados personalizados também passam por escape HTML antes de serem
+renderizados no painel, fechando um caminho de XSS armazenado em que uma string de domínio
+contendo marcação (adicionada via `/addblock`) seria executada no navegador de quem visualiza.
 
-**Basic Auth here is a LAN-trust-boundary control, not encryption.** Everything
-is plain HTTP on :80 — this chip has no realistic budget to run a TLS server.
-Basic Auth credentials are base64 (not encrypted) and sent on every authenticated
-request; anyone who can already sniff your LAN traffic (open/guest WiFi, ARP
-spoofing) can read them off the wire. This hardens against the common case —
-another device on your network hitting the API with no credentials at all, or a
-browser tab CSRF'ing it — not against an on-path network attacker.
+**O Basic Auth aqui é um controle de limite de confiança da LAN, não criptografia.** Tudo
+é HTTP puro na porta 80 — este chip não tem orçamento realista para rodar um servidor TLS.
+As credenciais do Basic Auth são base64 (não criptografadas) e enviadas em toda
+requisição autenticada; qualquer um que já consiga farejar o tráfego da sua LAN (WiFi aberto/de
+visitantes, ARP spoofing) pode lê-las na rede. Isso protege contra o caso comum —
+outro dispositivo na sua rede chamando a API sem credenciais, ou uma aba do navegador
+fazendo CSRF — mas não contra um atacante na rede.
 
-**CSRF via cached Basic Auth:** browsers auto-attach cached Basic Auth
-credentials to *any* subsequent request to an already-authenticated origin —
-including one triggered by a totally unrelated page the same browser visits
-later (e.g. `<img src="http://c3adblock.local/forgetwifi">`, no JS required).
-That would let any webpage silently drive this API once you've logged into the
-dashboard once, regardless of who's on your LAN. Every mutating endpoint above
-now also requires a custom `X-Requested-With: c3-adblock` header, which a plain
-`<img>`/auto-submitted `<form>` CSRF can't attach (only same-origin `fetch()`
-can, which is what the dashboard's own JS does) — this is why `/forgetwifi` is
-no longer a bare URL you can visit directly; use the dashboard button instead.
+**CSRF via Basic Auth em cache:** navegadores anexam automaticamente credenciais Basic Auth
+em cache a *qualquer* requisição subsequente a uma origem já autenticada —
+incluindo uma disparada por uma página totalmente não relacionada que o mesmo navegador visite
+depois (ex.: `<img src="http://c3adblock.local/forgetwifi">`, sem precisar de JS).
+Isso permitiria que qualquer página web acionasse silenciosamente esta API depois que você
+entrasse no painel uma vez, independentemente de quem esteja na sua LAN. Todo endpoint mutante
+acima agora também exige um cabeçalho customizado `X-Requested-With: c3-adblock`, que um CSRF
+com `<img>`/`<form>` simples não consegue anexar (só `fetch()` da mesma origem consegue,
+que é o que o JS do próprio painel faz) — é por isso que `/forgetwifi` não é mais uma URL
+aberta que você visita diretamente; use o botão do painel.
 
-**Default credentials:** if `secrets.h` still has the placeholder
-`CHANGE_ME_WEB_PASSWORD` / `CHANGE_ME_OTA_PASSWORD` values from
-`secrets.example.h`, the device boots with a "password" that's public (it's
-sitting in this repo's example file). The firmware logs a warning over serial
-and shows a banner on the dashboard when this is the case — but it will still
-boot and run, so don't skip setting real values in `secrets.h` before trusting
-this on a network you don't fully control.
+**Credenciais padrão:** se o `secrets.h` ainda tem os valores de exemplo
+`CHANGE_ME_WEB_PASSWORD` / `CHANGE_ME_OTA_PASSWORD` do `secrets.example.h`, o dispositivo
+inicia com uma "senha" que é pública (está no arquivo de exemplo deste repositório). O firmware
+registra um aviso na serial e mostra um banner no painel quando esse é o caso — mas ele ainda
+inicia e funciona, então não pule a configuração de valores reais no `secrets.h` antes de confiar
+nele em uma rede que você não controla totalmente.
 
-Out of scope for now: the WiFi setup portal's access point (`C3-AdBlock-XXXX`)
-is still open (unencrypted) by design — it needs to be joinable without knowing
-a password first. The real WiFi password you type into the portal is only as
-safe as that local radio link during the brief setup window.
+Fora do escopo por enquanto: o ponto de acesso do portal de configuração de WiFi (`C3-AdBlock-XXXX`)
+continua aberto (sem criptografia) por design — ele precisa poder ser acessado sem saber
+uma senha primeiro. A senha real do WiFi que você digita no portal é tão segura quanto esse
+enlace de rádio local durante a breve janela de configuração.
 
-## Use it
+## Como usar
 
-Point a device's DNS at the C3's IP, or add it as a **secondary resolver** behind
-your main DNS.
+Aponte o DNS de um dispositivo para o IP do C3, ou adicione-o como **resolver secundário** atrás
+do seu DNS principal.
 
-**Upstream resolver:** allowed lookups go to Quad9 by default. You can change it under
-**UPSTREAM DNS** on the dashboard (presets, any IPv4, or "use router's DNS"). Keep a public
-resolver if this box is the *backup* for a Pi-hole/AdGuard your router hands out, because
-forwarding to it would fail exactly when the backup is needed. (From China, AliDNS
-`223.5.5.5` is much faster than Quad9; see #47.)
+**Resolver upstream:** consultas permitidas vão para o Quad9 por padrão. Você pode mudar em
+**DNS UPSTREAM** no painel (presets, qualquer IPv4, ou "usar o DNS do roteador"). Mantenha um
+resolver público se esta caixa for o *backup* de um Pi-hole/AdGuard distribuído pelo seu roteador, porque
+encaminhar para ele falharia exatamente quando o backup é necessário. (Da China, o AliDNS
+`223.5.5.5` é muito mais rápido que o Quad9; veja #47.)
 
-**IPv6:** this resolver answers over IPv4. If your router also advertises an IPv6 DNS
-server (RDNSS/DHCPv6), devices may use that and bypass the blocker, so turn it off or point
-it elsewhere on the router.
+**IPv6:** este resolver responde via IPv4. Se o seu roteador também anuncia um servidor DNS IPv6
+(RDNSS/DHCPv6), os dispositivos podem usá-lo e contornar o bloqueador, então desative-o ou aponte-o
+para outro lugar no roteador.
 
-Test:
+Teste:
 
 ```bash
-dig @<c3-ip> doubleclick.net   # -> 0.0.0.0  (blocked)
-dig @<c3-ip> github.com        # -> real IP  (forwarded)
+dig @<ip-do-c3> doubleclick.net   # -> 0.0.0.0  (bloqueado)
+dig @<ip-do-c3> github.com        # -> IP real  (encaminhado)
 ```
 
-## Gotchas (learned the hard way)
+## Armadilhas (aprendidas na prática)
 
-- **ModemManager** (default on Fedora/Ubuntu) grabs `/dev/ttyACM0` and toggles
-  DTR/RTS, which **resets the C3** and blocks serial. Fix:
+- **ModemManager** (padrão no Fedora/Ubuntu) captura `/dev/ttyACM0` e alterna
+  DTR/RTS, o que **reinicia o C3** e bloqueia a serial. Correção:
   ```bash
   sudo systemctl stop ModemManager
   echo 'ATTRS{idVendor}=="303a", ENV{ID_MM_DEVICE_IGNORE}="1"' | sudo tee /etc/udev/rules.d/99-esp-no-modemmanager.rules
   sudo udevadm control --reload-rules && sudo udevadm trigger
   ```
-- The C3's USB-Serial-JTAG console can swallow early boot output until the host
-  connects (`while(!Serial)` helps).
-- DNS clients add an **EDNS OPT** record; a blocked reply must contain only the
-  question + answer (ANCOUNT=1, NSCOUNT=ARCOUNT=0) or it's malformed.
+- O console USB-Serial-JTAG do C3 pode engolir a saída de boot inicial até o host
+  conectar (`while(!Serial)` ajuda).
+- Clientes DNS adicionam um registro **EDNS OPT**; uma resposta bloqueada deve conter apenas a
+  pergunta + resposta (ANCOUNT=1, NSCOUNT=ARCOUNT=0), senão é malformada.
 
-## Done / how it could grow
+## Pronto / como pode evoluir
 
-- ✅ Web dashboard — per-client block/allow counts, ban a client, add custom domains
-- ✅ mDNS (`c3adblock.local`) for discovery
-- ✅ OTA — firmware + blocklist update over WiFi, plus scheduled remote blocklist pulls
-- ✅ Captive-portal WiFi setup (no hardcoded creds)
-- ✅ Weekly blocklist release + validated updates (a bad download never replaces a working list)
-- ✅ Configurable upstream resolver
-- ⬜ One-click browser web-installer (built in `docs/`, needs hosting again)
-- ⬜ DNS answer cache + non-blocking forwarding (#40, #47)
-- ⬜ Smaller on-flash format (#3/#21): 3-byte suffixes, ~40% more domains per MB
-- ⬜ Act as the DHCP server (hand itself out as DNS) for true plug-and-play
+- ✅ Painel web — contadores de bloqueio/permissão por cliente, banir um cliente, adicionar domínios personalizados
+- ✅ mDNS (`c3adblock.local`) para descoberta
+- ✅ OTA — atualização de firmware + blocklist por WiFi, além de buscas remotas agendadas da blocklist
+- ✅ Configuração de WiFi via portal cativo (sem credenciais hardcoded)
+- ✅ Release semanal da blocklist + atualizações validadas (um download ruim nunca substitui uma lista funcional)
+- ✅ Resolver upstream configurável
+- ⬜ Instalador web no navegador com um clique (construído em `docs/`, precisa de hospedagem novamente)
+- ⬜ Cache de respostas DNS + encaminhamento não bloqueante (#40, #47)
+- ⬜ Formato menor na flash (#3/#21): sufixos de 3 bytes, ~40% mais domínios por MB
+- ⬜ Atuar como servidor DHCP (distribuindo a si mesmo como DNS) para plug-and-play de verdade
 
-## Credits
+## Créditos
 
-Inspired by [s60sc/ESP32_AdBlocker](https://github.com/s60sc/ESP32_AdBlocker) — the
-"answer 0.0.0.0 for blocklisted domains" idea. This is an independent from-scratch
-implementation focused on the hash-in-flash optimization for PSRAM-less chips.
+Inspirado em [s60sc/ESP32_AdBlocker](https://github.com/s60sc/ESP32_AdBlocker) — a
+ideia de "responder 0.0.0.0 para domínios da blocklist". Esta é uma implementação
+independente, feita do zero, focada na otimização de hashes na flash para chips sem PSRAM.
 
-## License
+Este fork em português mantém o crédito integral ao projeto original:
+[github.com/M-Abozaid/esp32-c3-adblock](https://github.com/M-Abozaid/esp32-c3-adblock).
 
-MIT — see [LICENSE](LICENSE).
+## Licença
+
+MIT — veja [LICENSE](LICENSE).

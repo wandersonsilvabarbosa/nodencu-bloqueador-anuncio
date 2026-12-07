@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>C3 AdBlocker — flash it in your browser</title>
-<meta name="description" content="Flash the $2 ESP32-C3 network ad-blocker straight from your browser. No toolchain, no PlatformIO.">
+<title>C3 AdBlocker — grave pelo navegador</title>
+<meta name="description" content="Grave o bloqueador de anúncios de rede para ESP32-C3 de US$ 2 direto pelo navegador. Sem toolchain, sem PlatformIO.">
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 <style>
   :root { color-scheme: dark; }
@@ -31,38 +31,38 @@
 <body>
 <div class="wrap">
   <h1>🛡️ <span class="g">C3 AdBlocker</span></h1>
-  <p class="sub">A network-wide DNS ad-blocker on a <span class="price">$2</span> ESP32-C3 — 141,000+ domains, no PSRAM. Flash it right here, no toolchain needed.</p>
+  <p class="sub">Um bloqueador de anúncios DNS para toda a rede em um ESP32-C3 de <span class="price">US$ 2</span> — mais de 141.000 domínios, sem PSRAM. Grave aqui mesmo, sem toolchain.</p>
 
   <div class="card" style="text-align:center">
-    <p style="margin-top:0">Plug your ESP32-C3 into this computer, then:</p>
+    <p style="margin-top:0">Conecte seu ESP32-C3 a este computador e então:</p>
     <esp-web-install-button manifest="./manifest.json">
-      <button slot="activate" style="font:600 17px system-ui;padding:14px 26px;border:0;border-radius:8px;background:#3fb950;color:#000;cursor:pointer">⚡ Connect &amp; Install</button>
-      <span slot="unsupported" class="unsupported">Your browser can't flash — use <b>Chrome</b> or <b>Edge</b> on a desktop.</span>
-      <span slot="not-allowed" class="unsupported">You need to allow the serial port.</span>
+      <button slot="activate" style="font:600 17px system-ui;padding:14px 26px;border:0;border-radius:8px;background:#3fb950;color:#000;cursor:pointer">⚡ Conectar e instalar</button>
+      <span slot="unsupported" class="unsupported">Seu navegador não consegue gravar — use <b>Chrome</b> ou <b>Edge</b> no desktop.</span>
+      <span slot="not-allowed" class="unsupported">Você precisa permitir a porta serial.</span>
     </esp-web-install-button>
     <div class="flags">
       <span class="flag">Chrome / Edge · desktop</span>
-      <span class="flag">~30 seconds</span>
-      <span class="flag">blocklist included</span>
+      <span class="flag">~30 segundos</span>
+      <span class="flag">blocklist incluída</span>
     </div>
   </div>
 
   <div class="card">
-    <b>What happens</b>
+    <b>O que acontece</b>
     <ol>
-      <li>Click <b>Connect &amp; Install</b> and pick your ESP32-C3's serial port.</li>
-      <li>It flashes the firmware + a 141k-domain blocklist (~30s).</li>
-      <li>After it reboots, it makes a WiFi network called <code>C3-AdBlock-XXXX</code> — join it from your phone, pick your WiFi, type the password.</li>
-      <li>Set it as your router's secondary DNS (or per-device), and ads are blocked network-wide. Dashboard at <code>c3adblock.local</code>.</li>
+      <li>Clique em <b>Conectar e instalar</b> e escolha a porta serial do seu ESP32-C3.</li>
+      <li>Ele grava o firmware + uma blocklist de 141 mil domínios (~30s).</li>
+      <li>Depois de reiniciar, ele cria uma rede WiFi chamada <code>C3-AdBlock-XXXX</code> — conecte pelo celular, escolha seu WiFi, digite a senha.</li>
+      <li>Defina-o como DNS secundário do seu roteador (ou por dispositivo), e os anúncios são bloqueados em toda a rede. Painel em <code>c3adblock.local</code>.</li>
     </ol>
-    <p class="note">No WiFi credentials are baked into this build — you set them on-device, privately.</p>
+    <p class="note">Nenhuma credencial de WiFi vem embutida nesta build — você as define no próprio dispositivo, com privacidade.</p>
   </div>
 
   <p class="note">
-    📰 Featured on <a href="https://www.tomshardware.com/networking/clever-hacker-fits-537-000-domains-in-a-tiny-usd5-esp32-ad-blocking-dongle-firmware-uses-only-around-50kb-of-ram-and-can-answer-blocked-lookups-in-10-milliseconds">Tom's Hardware</a>,
-    <a href="https://www.xda-developers.com/this-tiny-esp32-powered-gadget-blocks-537000-domains-only-uses-50kb-of-ram/">XDA</a>, and
+    📰 Destaque no <a href="https://www.tomshardware.com/networking/clever-hacker-fits-537-000-domains-in-a-tiny-usd5-esp32-ad-blocking-dongle-firmware-uses-only-around-50kb-of-ram-and-can-answer-blocked-lookups-in-10-milliseconds">Tom's Hardware</a>,
+    <a href="https://www.xda-developers.com/this-tiny-esp32-powered-gadget-blocks-537000-domains-only-uses-50kb-of-ram/">XDA</a> e
     <a href="https://korben.info/en/half-million-ad-blocking-domains-50kb-ram-esp32.html">Korben</a>.
-    &nbsp;·&nbsp; Source + docs: <a href="https://github.com/M-Abozaid/esp32-c3-adblock">GitHub</a> (MIT).
+    &nbsp;·&nbsp; Código + documentação: <a href="https://github.com/M-Abozaid/esp32-c3-adblock">GitHub</a> (MIT).
   </p>
 </div>
 </body>

@@ -1,8 +1,8 @@
-> ℹ️ 英語版 [README](README.md) が最新です。この日本語版は一部の新機能（WiFi設定ポータル、一時停止、認証など）を反映していない場合があります。
+> ℹ️ 英語版 [README](README_EN.md) が最新です。この日本語版は一部の新機能（WiFi設定ポータル、一時停止、認証など）を反映していない場合があります。
 
 # esp32-c3-adblock
 
-[English README](README.md)
+[English README](README_EN.md)
 
 **Pi-hole風のDNS広告ブロッカー**です。約2ドルのESP32-C3で動作し、*PSRAMは不要*です。
 このフォークでは、ESP32 DevKit V1 / WROOM-32向けのビルド環境も追加しています。
